@@ -1,0 +1,22 @@
+{
+  "name": "@prismgate/plugin-grok",
+  "version": "1.0.0",
+  "license": "MIT",
+  "private": true,
+  "files": [
+    "prism-plugin.json",
+    "README.md",
+    "CHANGELOG.md",
+    "icon.svg",
+    "index.mjs"
+  ],
+  "prismGate": {
+    "manifest": "./prism-plugin.json",
+    "entry": "./index.mjs"
+  },
+  "type": "module",
+  "main": "./index.mjs",
+  "author": "prismgate-dev",
+  "repository": "https://github.com/prismgate-dev/prismgate-plugin-grok",
+  "description": "Grok web chat, Imagine image & video plugin for PrismGate"
+}
