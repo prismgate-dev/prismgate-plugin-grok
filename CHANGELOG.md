@@ -1,5 +1,12 @@
 # 更新日志
 
+## 1.2.0
+
+- 账户信息返回 `identityMissingHint: '未识别当前 Grok 账号'`。当前清单校验尚未接受该新字段，因此先由运行时声明。
+- 模型目录继续为每个条目显式声明 `category`（`text` / `image` / `video`）。
+- 配置优先读取 `ctx.config.get()`，没有该方法时回落 `plugin-config/grok`。
+- 文本与媒体限流均显式声明 `cooldownScope`：对话为 `model`，图像和视频保持 `model`。
+
 ## 1.1.1
 
 - 配置 Imagine 默认画幅、生图数量、视频时长和生图 NSFW 选项。

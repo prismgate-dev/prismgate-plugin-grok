@@ -13,6 +13,7 @@ test('Imagine 图片和视频模型使用相同的账号权限', async () => {
   for (const enabled of [false, true]) {
     const models = enabled ? ['grok-3', 'imagine'] : ['grok-3'];
     const rows = await spec.discoverModels({ webFetch: async () => response({ models }) }, account);
+    assert.ok(rows.every(row => ['text', 'image', 'video'].includes(row.category)));
     for (const category of ['image', 'video']) {
       assert.equal(rows.some(row => row.id === 'grok-imagine-' + category && row.category === category), enabled);
     }
@@ -181,7 +182,7 @@ test('普通对话限流允许切换账号，冷却一分钟', async () => {
   const chat = { ...request, kind: 'chat', model: 'grok-3' };
   for (const reply of [response({ isRateLimited: true, token: 'Wait' }), { ok: false, status: 429 }, response({ error: 'quota' })]) {
     assert.deepEqual(await spec.execute({ webFetch: async () => reply }, chat), {
-      status: 429, retryable: true, retryAfterMs: 60000,
+      status: 429, retryable: true, cooldownScope: 'model', retryAfterMs: 60000,
       body: { code: 'RATE_LIMITED', retryable: true, error: 'Grok 触发频率限制，将自动切换账号或稍后重试' },
     });
   }
@@ -221,4 +222,26 @@ test('Imagine 使用独立配置，显式画幅、数量和 NSFW 开关优先', 
   }, { ...request, model: 'grok-imagine-video' });
   assert.equal(payload.aspectRatio, '9:16');
   assert.equal(payload.duration, 10);
+});
+
+test('配置优先读取 ctx.config.get，账号信息声明身份缺失提示', async () => {
+  const info = await spec.readAccountInfo({
+    webFetch: async (_pid, url) => url.endsWith('/rest/models')
+      ? response({ models: ['grok-3'] })
+      : response({ remainingQueries: 1, totalQueries: 2 }),
+  }, account);
+  assert.equal(info.identityMissingHint, '未识别当前 Grok 账号');
+  let script;
+  const result = await spec.execute({
+    config: { get: () => ({ defaultAspectRatio: '16:9', defaultImageCount: 2, enableNsfw: true }) },
+    store: { read: () => ({ defaultAspectRatio: '1:1', defaultImageCount: 1, enableNsfw: false }) },
+    webEval: async (_pid, _url, source) => {
+      script = source;
+      return { images: ['https://assets.grok.com/from-config.png'] };
+    },
+  }, request);
+  assert.equal(result.status, 200);
+  assert.ok(script.includes('aspect_ratio: "16:9"'));
+  assert.ok(script.includes('const want = 2;'));
+  assert.ok(script.includes('enable_nsfw: true'));
 });

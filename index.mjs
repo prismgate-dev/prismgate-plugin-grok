@@ -54,7 +54,7 @@ export default ({ webProvider }) =>
       const [models, auto, fast] = await Promise.all([
         this.discoverModels(ctx, account).catch(() => []), quota('auto').catch(() => null), quota('fast').catch(() => null),
       ]);
-      return { modelCount: models.length, quotas: [auto, fast] };
+      return { modelCount: models.length, quotas: [auto, fast], identityMissingHint: '未识别当前 Grok 账号' };
     },
     cookieDomains: ['grok.com', '.grok.com', 'x.ai', '.x.ai'],
     requiredCookies: [['sso'], ['sso-rw']],
@@ -128,7 +128,7 @@ export default ({ webProvider }) =>
       const spec = MODELS.find((m) => m.id === model) || { upstream: model, mode: 'MODEL_MODE_AUTO' };
       const isVideo = kind === 'video' || spec.category === 'video';
       const isImage = !isVideo && (kind === 'generate' || kind === 'image' || spec.category === 'image');
-      const cfg = ctx.store?.read?.('plugin-config/grok') || {};
+      const cfg = ctx.config?.get?.() ?? ctx.store?.read?.('plugin-config/grok') ?? {};
       const aspectRatio = body?.aspect_ratio || cfg.defaultAspectRatio || '1:1';
       const want = Math.max(1, Math.min(4, Math.trunc(Number(body?.n ?? cfg.defaultImageCount)) || 1));
       const fallbackDuration = Number(cfg.defaultVideoDuration) || 6;
@@ -145,7 +145,8 @@ export default ({ webProvider }) =>
         return {
           status: 429,
           retryable: true,
-          ...(isImage || isVideo ? { cooldownScope: 'model', retryAfterMs: 300000 } : { retryAfterMs: 60000 }),
+          cooldownScope: 'model',
+          ...(isImage || isVideo ? { retryAfterMs: 300000 } : { retryAfterMs: 60000 }),
           body: { code: 'RATE_LIMITED', retryable: true, error },
         };
       }
