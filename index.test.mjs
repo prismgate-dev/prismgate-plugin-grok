@@ -141,6 +141,36 @@ test('Imagine 先 reset 再发送带独立请求 ID 和完整属性的生成消�
   }
 });
 
+test('Imagine 同一张图的占位地址和内联数据只计一次，优先返回内联图', async () => {
+  const a = '/9j/' + 'A'.repeat(256);
+  const b = 'data:image/jpeg;base64,/9j/' + 'B'.repeat(256);
+  const first = { type: 'image', url: '/a.png', blob: a };
+  for (const [n, events, expected] of [
+    [1, [first], ['data:image/jpeg;base64,' + a]],
+    [2, [first, first, { type: 'image', url: '/b.png', image: b }], ['data:image/jpeg;base64,' + a, b]],
+    [2, [{ url: '/a.png' }, first, { type: 'image', url: '/b.png' }], ['data:image/jpeg;base64,' + a, 'https://assets.grok.com/b.png']],
+    [1, [{ type: 'image', url: '/a.png', blob: 'invalid'.repeat(50) }], ['https://assets.grok.com/a.png']],
+  ]) {
+    class WebSocket {
+      constructor() {
+        queueMicrotask(() => {
+          this.onopen();
+          for (const event of events) this.onmessage({ data: JSON.stringify(event) });
+          this.onclose();
+        });
+      }
+      send() {}
+      close() {}
+    }
+    const result = await spec.execute({
+      webEval: async (pid, url, script) => runInNewContext(script, { WebSocket, setTimeout, clearTimeout }),
+    }, { ...request, model: 'grok-imagine-image-lite', body: { prompt: 'sunset', n } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(Array.from(result.body.images), expected);
+    assert.deepEqual(Array.from(result.body.data, item => item.url), expected);
+  }
+});
+
 test('回退启用生图工具，补全流式图片地址并去重', async () => {
   for (const prompt of ['sunset', '画面中的猫', '画一只猫']) {
     const result = await spec.execute({
