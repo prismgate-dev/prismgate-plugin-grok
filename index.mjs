@@ -94,8 +94,7 @@ export default ({ webProvider }) =>
       const merged = new Map();
       for (const m of MODELS) {
         if (m.id === 'grok-chat-heavy' && !hasHeavy) continue;
-        if (m.category === 'image' && !hasImagine) continue;
-        if (m.category === 'video') continue; // 当前 Web 对话端点不支持直接返回视频，避免暴露不可达模型
+        if ((m.category === 'image' || m.category === 'video') && !hasImagine) continue;
         merged.set(m.id, { id: m.id, category: m.category });
       }
       for (const item of list) {
@@ -127,8 +126,9 @@ export default ({ webProvider }) =>
       const prompt = String(body?.prompt || body?.messages?.at?.(-1)?.content || '').trim();
       if (!prompt) return { status: 400, body: { error: '请提供提示词' } };
       const spec = MODELS.find((m) => m.id === model) || { upstream: model, mode: 'MODEL_MODE_AUTO' };
-      const isImage = kind === 'generate' || kind === 'image' || spec.category === 'image';
       const isVideo = kind === 'video' || spec.category === 'video';
+      const isImage = !isVideo && (kind === 'generate' || kind === 'image' || spec.category === 'image');
+      let wsRateLimitError = '';
 
       // Grok Web 生图走独立 Imagine WebSocket 协议 (wss://grok.com/ws/imagine/listen)
       if (isImage && typeof ctx.webEval === 'function') {
@@ -191,12 +191,8 @@ export default ({ webProvider }) =>
           )
           .catch(() => null);
         if (wsRes?.rateLimited) {
-          return {
-            status: 429,
-            body: { error: `Grok Imagine 触发额度/频率限制（${wsRes.errCode || wsRes.errMsg}），请稍后重试` },
-          };
-        }
-        if (Array.isArray(wsRes?.images) && wsRes.images.length) {
+          wsRateLimitError = `Grok Imagine 限流（${wsRes.errCode || wsRes.errMsg || '额度不足'}），对话接口也未返回图片，请稍后重试`;
+        } else if (Array.isArray(wsRes?.images) && wsRes.images.length) {
           return {
             status: 200,
             state: 'succeeded',
@@ -247,6 +243,7 @@ export default ({ webProvider }) =>
             body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '当前 Grok 订阅账号无权使用该模型，已触发目录刷新' },
           };
         }
+        if (resp.status === 429 && wsRateLimitError) return { status: 429, body: { error: wsRateLimitError } };
         return { status: resp.status, body: { error: 'Grok 网页接口返回 HTTP ' + resp.status } };
       }
 
@@ -278,11 +275,11 @@ export default ({ webProvider }) =>
             const abs = u.startsWith('http') ? u : 'https://assets.grok.com/' + u.replace(/^\/+/, '');
             if (!images.includes(abs)) images.push(abs);
           }
-          for (const att of r?.modelResponse?.fileAttachmentsMetadataFinal || []) {
+          for (const att of r?.modelResponse?.fileAttachmentsMetadataFinal ?? r?.fileAttachmentsMetadataFinal ?? []) {
             const u = att?.fileUri || att?.url || '';
             if (typeof u === 'string' && u) {
               const abs = u.startsWith('http') ? u : 'https://assets.grok.com/' + u.replace(/^\/+/, '');
-              if (/\.(mp4|webm)(\?|$)/i.test(abs)) {
+              if (/\.(mp4|webm)([?#]|$)/i.test(abs)) {
                 if (!videos.includes(abs)) videos.push(abs);
               } else if (!images.includes(abs)) {
                 images.push(abs);
@@ -297,6 +294,9 @@ export default ({ webProvider }) =>
         } catch {}
       }
 
+      if (wsRateLimitError && !images.length) {
+        return { status: 429, body: { error: wsRateLimitError } };
+      }
       if (rateLimited && !fullText.trim() && !images.length && !videos.length) {
         return { status: 429, body: { error: 'Grok 触发频率限制，请稍后重试' } };
       }
@@ -312,7 +312,7 @@ export default ({ webProvider }) =>
             status: 'succeeded',
             images,
             videos,
-            data: images.map((url) => ({ url })),
+            data: (isVideo ? videos : images).map((url) => ({ url })),
           },
         };
       }
