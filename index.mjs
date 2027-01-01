@@ -128,11 +128,12 @@ export default ({ webProvider }) =>
       const spec = MODELS.find((m) => m.id === model) || { upstream: model, mode: 'MODEL_MODE_AUTO' };
       const isVideo = kind === 'video' || spec.category === 'video';
       const isImage = !isVideo && (kind === 'generate' || kind === 'image' || spec.category === 'image');
+      const want = Math.max(1, Math.min(4, Math.trunc(Number(body?.n)) || 1));
       let wsRateLimitError = '';
 
       // Grok Web 生图走独立 Imagine WebSocket 协议 (wss://grok.com/ws/imagine/listen)
       if (isImage && typeof ctx.webEval === 'function') {
-        const want = Math.max(1, Math.min(4, Number(body?.n || 1)));
+        const isPro = model === 'grok-imagine-image-quality' || model === 'grok-imagine-image-2.0';
         const wsRes = await ctx
           .webEval(
             pid,
@@ -152,11 +153,28 @@ export default ({ webProvider }) =>
                 };
                 const timer = setTimeout(() => finish({ images: imgs, errCode, errMsg, timeout: true }), 45000);
                 ws.onopen = () => {
-                  ws.send(JSON.stringify({
+                  const send = (content) => ws.send(JSON.stringify({
                     type: 'conversation.item.create',
                     timestamp: Date.now(),
-                    item: { type: 'message', content: [{ type: 'input_text', text: prompt }] },
+                    item: { type: 'message', content: [content] },
                   }));
+                  send({ type: 'reset' });
+                  send({
+                    requestId: ${JSON.stringify(randomUUID())},
+                    text: prompt,
+                    type: 'input_text',
+                    properties: {
+                      section_count: 0,
+                      is_kids_mode: false,
+                      enable_nsfw: false,
+                      skip_upsampler: false,
+                      enable_side_by_side: true,
+                      is_initial: false,
+                      aspect_ratio: ${JSON.stringify(body?.aspect_ratio || '1:1')},
+                      enable_pro: ${isPro},
+                      num_generations: want,
+                    },
+                  });
                 };
                 ws.onmessage = (ev) => {
                   try {
@@ -205,21 +223,42 @@ export default ({ webProvider }) =>
           };
         }
       }
-      const payload = {
+      const payload = isVideo ? {
+        modelName: 'imagine-video-gen',
+        message: `${prompt} --mode=custom`,
+        enableImageStreaming: true,
+        enableSideBySide: true,
+        sendFinalMetadata: true,
+        responseMetadata: {
+          experiments: [],
+          modelConfigOverride: { modelMap: {} },
+        },
+        mediaGenInput: {
+          textToVideo: {
+            prompt,
+            aspectRatio: body?.aspect_ratio || '16:9',
+            duration: Math.max(1, Math.min(15, Number(body?.duration || 6) || 6)),
+            resolutionName: body?.resolution || '480p',
+          },
+        },
+        kind: 'CONVERSATION_KIND_IMAGINE',
+      } : {
         temporary: true,
         modelName: spec.upstream,
         modelMode: spec.mode,
-        message: prompt,
+        message: isImage && !/生成|绘制|画(?!面|质|风|幅|布)|生图|出图|\b(draw|paint|render|generate|create|illustrate|sketch)\b/i.test(prompt)
+          ? `Generate an image of: ${prompt}`
+          : prompt,
         fileAttachments: [],
         imageAttachments: Array.isArray(body?.images) ? body.images.slice(0, 4) : [],
         disableSearch: false,
         enableImageGeneration: isImage,
         returnImageBytes: false,
         returnRawGrokInXaiRequest: false,
-        enableImageStreaming: false,
-        imageGenerationCount: Number(body?.n || 2),
+        enableImageStreaming: isImage,
+        imageGenerationCount: isImage ? want : Number(body?.n || 2),
         forceConcise: false,
-        toolOverrides: isVideo ? { videoGen: true } : {},
+        toolOverrides: isImage ? { imageGen: true } : {},
         enableSideBySide: false,
         sendFinalMetadata: true,
         isReasoning: model.includes('expert') || model.includes('heavy'),
@@ -271,7 +310,10 @@ export default ({ webProvider }) =>
           if (typeof r?.modelResponse?.message === 'string' && r.modelResponse.message) {
             fullText = r.modelResponse.message;
           }
-          for (const u of r?.modelResponse?.generatedImageUrls || []) {
+          const frame = r?.streamingImageGenerationResponse;
+          const imageUrl = frame?.imageUrl || frame?.url;
+          for (const u of [imageUrl, ...(r?.modelResponse?.generatedImageUrls || [])]) {
+            if (typeof u !== 'string' || !u) continue;
             const abs = u.startsWith('http') ? u : 'https://assets.grok.com/' + u.replace(/^\/+/, '');
             if (!images.includes(abs)) images.push(abs);
           }

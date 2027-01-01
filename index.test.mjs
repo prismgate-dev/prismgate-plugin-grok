@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import plugin from './index.mjs';
 
 const spec = plugin({ webProvider: options => options });
@@ -52,8 +53,18 @@ test('视频模型跳过生图，解析流式视频与最终附件', async () =>
     webEval: async () => { wsCalls++; },
     webFetch: async (pid, url, options) => {
       const payload = JSON.parse(options.body);
-      assert.deepEqual(payload.toolOverrides, { videoGen: true });
-      assert.equal(payload.enableImageGeneration, false);
+      assert.deepEqual(payload, {
+        modelName: 'imagine-video-gen',
+        message: 'sunset --mode=custom',
+        enableImageStreaming: true,
+        enableSideBySide: true,
+        sendFinalMetadata: true,
+        responseMetadata: { experiments: [], modelConfigOverride: { modelMap: {} } },
+        mediaGenInput: { textToVideo: {
+          prompt: 'sunset', aspectRatio: '16:9', duration: 6, resolutionName: '480p',
+        } },
+        kind: 'CONVERSATION_KIND_IMAGINE',
+      });
       const events = [
         { streamingVideoGenerationResponse: { videoUrl: '/a.mp4' } },
         { modelResponse: { fileAttachmentsMetadataFinal: [{ fileUri: '/a.mp4' }, { url: 'b.webm?token=1' }] } },
@@ -66,4 +77,84 @@ test('视频模型跳过生图，解析流式视频与最终附件', async () =>
   assert.equal(result.status, 200);
   assert.deepEqual(result.body.videos, ['a.mp4', 'b.webm?token=1', 'c.mp4'].map(path => 'https://assets.grok.com/' + path));
   assert.deepEqual(result.body.data, result.body.videos.map(url => ({ url })));
+});
+
+test('视频自定义画幅、分辨率和时长边界', async () => {
+  for (const [duration, expected] of [[-2, 1], [20, 15], ['8', 8], ['bad', 6]]) {
+    const body = { prompt: 'rain', aspect_ratio: '9:16', resolution: '720p', duration };
+    await spec.execute({
+      webFetch: async (pid, url, options) => {
+        assert.deepEqual(JSON.parse(options.body).mediaGenInput.textToVideo, {
+          prompt: 'rain', aspectRatio: '9:16', resolutionName: '720p', duration: expected,
+        });
+        return response({ streamingVideoGenerationResponse: { videoUrl: '/rain.mp4' } });
+      },
+    }, { ...request, kind: 'video', body });
+  }
+});
+
+test('Imagine 先 reset 再发送带独立请求 ID 和完整属性的生成消息', async () => {
+  const ids = new Set();
+  for (const suffix of ['', '-lite', '-quality', '-2.0', '-edit']) {
+    const sent = [];
+    class WebSocket {
+      constructor(url) {
+        assert.equal(url, 'wss://grok.com/ws/imagine/listen');
+        queueMicrotask(() => {
+          this.onopen();
+          this.onmessage({ data: JSON.stringify({ type: 'image', url: '/a.png' }) });
+          this.onclose();
+        });
+      }
+      send(data) { sent.push(JSON.parse(data)); }
+      close() {}
+    }
+    const body = suffix ? { prompt: 'sunset', n: 2, aspect_ratio: '3:2' } : request.body;
+    const result = await spec.execute({
+      webEval: async (pid, url, script) => runInNewContext(script, { WebSocket, setTimeout, clearTimeout }),
+    }, { ...request, model: request.model + suffix, body });
+    assert.equal(result.status, 200);
+    assert.equal(sent.length, 2);
+    for (const msg of sent) {
+      assert.equal(msg.type, 'conversation.item.create');
+      assert.ok(Number.isInteger(msg.timestamp));
+      assert.equal(msg.item.type, 'message');
+    }
+    assert.deepEqual(sent[0].item.content, [{ type: 'reset' }]);
+    const requestId = sent[1].item.content[0].requestId;
+    assert.match(requestId, /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i);
+    assert.ok(!ids.has(requestId));
+    ids.add(requestId);
+    assert.deepEqual(sent[1].item.content, [{
+      requestId, type: 'input_text', text: 'sunset',
+      properties: {
+        section_count: 0, is_kids_mode: false, enable_nsfw: false, skip_upsampler: false,
+        enable_side_by_side: true, is_initial: false, aspect_ratio: suffix ? '3:2' : '1:1',
+        enable_pro: suffix === '-quality' || suffix === '-2.0', num_generations: suffix ? 2 : 1,
+      },
+    }]);
+  }
+});
+
+test('回退启用生图工具，补全流式图片地址并去重', async () => {
+  for (const prompt of ['sunset', '画面中的猫', '画一只猫']) {
+    const result = await spec.execute({
+      webEval: async () => limited,
+      webFetch: async (pid, url, options) => {
+        const payload = JSON.parse(options.body);
+        assert.equal(payload.enableImageStreaming, true);
+        assert.equal(payload.enableImageGeneration, true);
+        assert.equal(payload.imageGenerationCount, 2);
+        assert.deepEqual(payload.toolOverrides, { imageGen: true });
+        assert.equal(payload.message, prompt === '画一只猫' ? prompt : `Generate an image of: ${prompt}`);
+        const events = [
+          { streamingImageGenerationResponse: { imageUrl: '/a.png' } },
+          { streamingImageGenerationResponse: { url: 'https://assets.grok.com/b.png' } },
+          { streamingImageGenerationResponse: { url: 'b.png' } },
+        ];
+        return { ok: true, text: () => events.map(response => JSON.stringify({ result: { response } })).join('\n') };
+      },
+    }, { ...request, body: { prompt, n: 2 } });
+    assert.deepEqual(result.body.images, ['https://assets.grok.com/a.png', 'https://assets.grok.com/b.png']);
+  }
 });
