@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.2.1
+
+- 清单声明 `mediaHosts`（`assets.grok.com`、`*.grok.com`、`*.x.ai`）与 `identityMissingHint: '未识别当前 Grok 账号'`。
+
 ## 1.2.0
 
 - 账户信息返回 `identityMissingHint: '未识别当前 Grok 账号'`。当前清单校验尚未接受该新字段，因此先由运行时声明。
