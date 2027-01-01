@@ -1,5 +1,9 @@
 # 更新日志
 
+## 1.2.2
+
+- 声明最小 `permissions`：网页会话所需网络名单、浏览器能力，文件系统为 `none`。
+
 ## 1.2.1
 
 - 清单声明 `mediaHosts`（`assets.grok.com`、`*.grok.com`、`*.x.ai`）与 `identityMissingHint: '未识别当前 Grok 账号'`。
