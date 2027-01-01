@@ -105,14 +105,15 @@ test('Imagine 先 reset 再发送带独立请求 ID 和完整属性的生成消�
     class WebSocket {
       constructor(url) {
         assert.equal(url, 'wss://grok.com/ws/imagine/listen');
+        this.closed = false;
         queueMicrotask(() => {
           this.onopen();
-          this.onmessage({ data: JSON.stringify({ type: 'image', url: '/a.png' }) });
-          this.onclose();
+          if (!this.closed) this.onmessage({ data: JSON.stringify({ type: 'image', url: '/a.png' }) });
+          if (!this.closed) this.onclose();
         });
       }
       send(data) { sent.push(JSON.parse(data)); }
-      close() {}
+      close() { this.closed = true; }
     }
     const body = suffix ? { prompt: 'sunset', n: 2, aspect_ratio: '3:2' } : request.body;
     const result = await spec.execute({
@@ -138,6 +139,50 @@ test('Imagine 先 reset 再发送带独立请求 ID 和完整属性的生成消�
         enable_pro: suffix === '-quality' || suffix === '-2.0', num_generations: suffix ? 2 : 1,
       },
     }]);
+  }
+});
+
+test('Imagine 同一张图的占位地址和内联数据只计一次，优先返回内联图', async () => {
+  const a = '/9j/' + 'A'.repeat(256);
+  const b = 'data:image/jpeg;base64,/9j/' + 'B'.repeat(256);
+  const first = { type: 'image', url: '/a.png', blob: a };
+  const inlineA = 'data:image/jpeg;base64,' + a;
+  for (const [n, events, expected] of [
+    [1, [first], [inlineA]],
+    [1, [{ type: 'image', url: '/a.png' }, first], [inlineA]],
+    [1, [{ type: 'image', url: '/a.png' }], ['https://assets.grok.com/a.png']],
+    [1, [{ type: 'image', url: '/a.png', blob: 'invalid'.repeat(50) }], ['https://assets.grok.com/a.png']],
+    [2, [first, first, { type: 'image', url: '/b.png', image: b }], [inlineA, b]],
+    [2, [{ url: '/a.png' }, first, { type: 'image', url: '/b.png' }], [inlineA, 'https://assets.grok.com/b.png']],
+    [2, [{ type: 'image', url: '/a.png' }, { type: 'image', url: '/b.png' }], ['https://assets.grok.com/a.png', 'https://assets.grok.com/b.png']],
+    [2, [
+      { type: 'image', url: '/a.png' },
+      { type: 'image', url: '/b.png' },
+      { type: 'image', url: '/a.png', blob: a },
+      { type: 'image', url: '/b.png', image: b },
+    ], [inlineA, b]],
+  ]) {
+    class WebSocket {
+      constructor() {
+        this.closed = false;
+        queueMicrotask(() => {
+          this.onopen();
+          for (const event of events) {
+            if (this.closed) break;
+            this.onmessage({ data: JSON.stringify(event) });
+          }
+          if (!this.closed) this.onclose();
+        });
+      }
+      send() {}
+      close() { this.closed = true; }
+    }
+    const result = await spec.execute({
+      webEval: async (pid, url, script) => runInNewContext(script, { WebSocket, setTimeout, clearTimeout }),
+    }, { ...request, model: 'grok-imagine-image-lite', body: { prompt: 'sunset', n } });
+    assert.equal(result.status, 200);
+    assert.deepEqual(Array.from(result.body.images), expected);
+    assert.deepEqual(Array.from(result.body.data, item => item.url), expected);
   }
 });
 

@@ -164,9 +164,13 @@ export default ({ webProvider }) =>
               return await new Promise((resolve) => {
                 const ws = new WebSocket('wss://grok.com/ws/imagine/listen');
                 const imgs = [];
+                const byUrl = new Map();
                 let errCode = '';
                 let errMsg = '';
+                let settled = false;
                 const finish = (out) => {
+                  if (settled) return;
+                  settled = true;
                   clearTimeout(timer);
                   try { ws.close(); } catch {}
                   resolve(out);
@@ -197,6 +201,7 @@ export default ({ webProvider }) =>
                   });
                 };
                 ws.onmessage = (ev) => {
+                  if (settled) return;
                   try {
                     const msg = JSON.parse(String(ev.data || ''));
                     if (msg?.type === 'error') {
@@ -208,16 +213,24 @@ export default ({ webProvider }) =>
                       return;
                     }
                     const candUrl = msg?.url || msg?.image_url || msg?.imageUrl || msg?.data?.url;
-                    if (typeof candUrl === 'string' && candUrl) {
-                      const abs = candUrl.startsWith('http') ? candUrl : 'https://assets.grok.com/' + candUrl.replace(/^\\/+/, '');
-                      if (!imgs.includes(abs)) imgs.push(abs);
-                    }
+                    const abs = typeof candUrl === 'string' && candUrl
+                      ? (candUrl.startsWith('http') ? candUrl : 'https://assets.grok.com/' + candUrl.replace(/^\\/+/, ''))
+                      : '';
                     const b64 = msg?.blob || msg?.image || msg?.b64_json;
-                    if (typeof b64 === 'string' && b64.length > 200) {
-                      const dataUrl = b64.startsWith('data:') ? b64 : 'data:image/jpeg;base64,' + b64;
-                      if (!imgs.includes(dataUrl)) imgs.push(dataUrl);
+                    // 同一张图可能同时带临时地址和内联内容。占位地址可能 404，不能重复计数。
+                    const raw = typeof b64 === 'string' ? b64.replace(/^data:image\\/[\\w.+-]+;base64,/i, '') : '';
+                    const mime = raw.startsWith('/9j/') ? 'jpeg' : raw.startsWith('iVBORw0KGgo') ? 'png' :
+                      raw.startsWith('UklGR') ? 'webp' : '';
+                    const inline = mime && raw.length > 200 && /^[A-Za-z0-9+/]+={0,2}$/.test(raw)
+                      ? 'data:image/' + mime + ';base64,' + raw : '';
+                    if (abs && byUrl.has(abs)) {
+                      if (inline) imgs[byUrl.get(abs)] = inline;
+                    } else if ((inline || abs) && !imgs.includes(inline || abs) && imgs.length < want) {
+                      if (abs) byUrl.set(abs, imgs.length);
+                      imgs.push(inline || abs);
                     }
-                    if (imgs.length >= want && (msg?.is_final || msg?.type === 'image' || msg?.status === 'completed')) {
+                    // 占位地址未验证，不能当成片提前关闭；等齐内联图，或留给关闭/超时回退。
+                    if (imgs.length >= want && imgs.every((item) => String(item).startsWith('data:image/'))) {
                       return finish({ images: imgs, errCode, errMsg });
                     }
                   } catch {}
