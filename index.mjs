@@ -167,7 +167,10 @@ export default ({ webProvider }) =>
                 const byUrl = new Map();
                 let errCode = '';
                 let errMsg = '';
+                let settled = false;
                 const finish = (out) => {
+                  if (settled) return;
+                  settled = true;
                   clearTimeout(timer);
                   try { ws.close(); } catch {}
                   resolve(out);
@@ -198,6 +201,7 @@ export default ({ webProvider }) =>
                   });
                 };
                 ws.onmessage = (ev) => {
+                  if (settled) return;
                   try {
                     const msg = JSON.parse(String(ev.data || ''));
                     if (msg?.type === 'error') {
@@ -225,7 +229,8 @@ export default ({ webProvider }) =>
                       if (abs) byUrl.set(abs, imgs.length);
                       imgs.push(inline || abs);
                     }
-                    if (imgs.length >= want && (msg?.is_final || msg?.type === 'image' || msg?.status === 'completed')) {
+                    // 占位地址未验证，不能当成片提前关闭；等齐内联图，或留给关闭/超时回退。
+                    if (imgs.length >= want && imgs.every((item) => String(item).startsWith('data:image/'))) {
                       return finish({ images: imgs, errCode, errMsg });
                     }
                   } catch {}
