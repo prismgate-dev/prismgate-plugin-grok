@@ -129,7 +129,21 @@ export default ({ webProvider }) =>
       const isVideo = kind === 'video' || spec.category === 'video';
       const isImage = !isVideo && (kind === 'generate' || kind === 'image' || spec.category === 'image');
       const want = Math.max(1, Math.min(4, Math.trunc(Number(body?.n)) || 1));
-      let wsRateLimitError = '';
+      let wsRateLimitCode = '';
+
+      function rateLimitResponse() {
+        const error = isVideo
+          ? '当前账号 Grok 视频媒体额度受限，将自动切换下一个可用账号'
+          : isImage
+            ? `Grok Imagine 媒体额度已达上限（${wsRateLimitCode || 'rate_limit'}），将自动切换下一个可用账号`
+            : 'Grok 触发频率限制，将自动切换账号或稍后重试';
+        return {
+          status: 429,
+          retryable: true,
+          ...(isImage || isVideo ? { cooldownScope: 'model', retryAfterMs: 300000 } : { retryAfterMs: 60000 }),
+          body: { code: 'RATE_LIMITED', retryable: true, error },
+        };
+      }
 
       // Grok Web 生图走独立 Imagine WebSocket 协议 (wss://grok.com/ws/imagine/listen)
       if (isImage && typeof ctx.webEval === 'function') {
@@ -209,7 +223,7 @@ export default ({ webProvider }) =>
           )
           .catch(() => null);
         if (wsRes?.rateLimited) {
-          wsRateLimitError = `Grok Imagine 限流（${wsRes.errCode || wsRes.errMsg || '额度不足'}），对话接口也未返回图片，请稍后重试`;
+          wsRateLimitCode = wsRes.errCode || wsRes.errMsg || '额度不足';
         } else if (Array.isArray(wsRes?.images) && wsRes.images.length) {
           return {
             status: 200,
@@ -282,7 +296,7 @@ export default ({ webProvider }) =>
             body: { code: 'ACCOUNT_MODEL_UNAUTHORIZED', error: '当前 Grok 订阅账号无权使用该模型，已触发目录刷新' },
           };
         }
-        if (resp.status === 429 && wsRateLimitError) return { status: 429, body: { error: wsRateLimitError } };
+        if (resp.status === 429) return rateLimitResponse();
         return { status: resp.status, body: { error: 'Grok 网页接口返回 HTTP ' + resp.status } };
       }
 
@@ -336,16 +350,13 @@ export default ({ webProvider }) =>
         } catch {}
       }
 
-      if (wsRateLimitError && !images.length) {
-        return { status: 429, body: { error: wsRateLimitError } };
-      }
-      if (rateLimited && !fullText.trim() && !images.length && !videos.length) {
-        return { status: 429, body: { error: 'Grok 触发频率限制，请稍后重试' } };
-      }
       if (isImage || isVideo) {
         if (!(isVideo ? videos : images).length) {
+          if (rateLimited || wsRateLimitCode || (isVideo && /^I generated a video with the prompt/i.test(fullText.trimStart()))) {
+            return rateLimitResponse();
+          }
           const hint = streamError ? `（${streamError.slice(0, 120)}）` : fullText ? `（Grok 回复：${fullText.slice(0, 120)}）` : '';
-          return { status: rateLimited ? 429 : 502, body: { error: 'Grok 未返回所请求的媒体' + hint } };
+          return { status: 502, body: { error: 'Grok 未返回所请求的媒体' + hint } };
         }
         return {
           status: 200,
@@ -358,10 +369,10 @@ export default ({ webProvider }) =>
           },
         };
       }
+      if (rateLimited || (!fullText.trim() && /rate.?limit|limit|quota/i.test(rawText))) {
+        return rateLimitResponse();
+      }
       if (!fullText.trim()) {
-        if (rateLimited || /rate.?limit|limit|quota/i.test(rawText)) {
-          return { status: 429, body: { error: 'Grok 触发频率限制，请稍后重试' } };
-        }
         return { status: 502, body: { error: 'Grok 未返回文本' + (streamError ? `（${streamError.slice(0, 120)}）` : '') } };
       }
       if (body?.stream) {

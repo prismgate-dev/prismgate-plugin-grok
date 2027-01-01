@@ -1,11 +1,11 @@
 {
   "id": "grok",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "protocolVersion": 1,
-  "name": "Grok",
+  "name": "Grok Web",
   "family": "Grok",
   "service": "grok2api",
-  "summary": "使用 Grok 网页账号进行流式/非流式对话与 Imagine 图像创作，按账号订阅权限自动发现可用模型。",
+  "summary": "通过 SSO 登录 Grok 网页订阅账号，使用对话、Imagine 生图、改图和生视频。Device OAuth 实时模型发现与 grok-imagine-video-1.5 请另装官方 Grok Build 插件（prismgate-plugin-grok-build）。",
   "notices": [
     "仅暴露当前账号 /rest/models 确认具备权限的模型；遇到 403 会自动清理目录缓存并冷却。",
     "Auto 和 Fast 余量只适用于对应对话模式，无法用于判断图片和视频的剩余额度。",

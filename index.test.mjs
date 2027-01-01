@@ -38,7 +38,10 @@ test('对话未出图时保留 Imagine 限流原因，普通空结果返回 502'
   for (const ws of [limited, {}]) {
     const result = await spec.execute({ webEval: async () => ws, webFetch: async () => response({ token: 'no image' }) }, request);
     assert.equal(result.status, ws.rateLimited ? 429 : 502);
-    if (ws.rateLimited) assert.match(result.body.error, /usage_pool_exhausted.*对话/);
+    if (ws.rateLimited) assert.deepEqual(result, {
+      status: 429, retryable: true, cooldownScope: 'model', retryAfterMs: 300000,
+      body: { code: 'RATE_LIMITED', retryable: true, error: 'Grok Imagine 媒体额度已达上限（usage_pool_exhausted），将自动切换下一个可用账号' },
+    });
   }
 });
 
@@ -156,5 +159,29 @@ test('回退启用生图工具，补全流式图片地址并去重', async () =>
       },
     }, { ...request, body: { prompt, n: 2 } });
     assert.deepEqual(result.body.images, ['https://assets.grok.com/a.png', 'https://assets.grok.com/b.png']);
+  }
+});
+
+test('视频占位回复和显式限流只冷却当前模型', async () => {
+  const video = { ...request, kind: 'video', model: 'grok-imagine-video' };
+  const placeholder = { token: '  I generated a video with the prompt sunset' };
+  for (const reply of [response(placeholder), response({ isRateLimited: true }), { ok: false, status: 429 }]) {
+    assert.deepEqual(await spec.execute({ webFetch: async () => reply }, video), {
+      status: 429, retryable: true, cooldownScope: 'model', retryAfterMs: 300000,
+      body: { code: 'RATE_LIMITED', retryable: true, error: '当前账号 Grok 视频媒体额度受限，将自动切换下一个可用账号' },
+    });
+  }
+  const success = { ...placeholder, streamingVideoGenerationResponse: { videoUrl: '/sun.mp4' } };
+  assert.equal((await spec.execute({ webFetch: async () => response(success) }, video)).status, 200);
+  assert.equal((await spec.execute({ webFetch: async () => response({ token: 'no video' }) }, video)).status, 502);
+});
+
+test('普通对话限流允许切换账号，冷却一分钟', async () => {
+  const chat = { ...request, kind: 'chat', model: 'grok-3' };
+  for (const reply of [response({ isRateLimited: true, token: 'Wait' }), { ok: false, status: 429 }, response({ error: 'quota' })]) {
+    assert.deepEqual(await spec.execute({ webFetch: async () => reply }, chat), {
+      status: 429, retryable: true, retryAfterMs: 60000,
+      body: { code: 'RATE_LIMITED', retryable: true, error: 'Grok 触发频率限制，将自动切换账号或稍后重试' },
+    });
   }
 });
