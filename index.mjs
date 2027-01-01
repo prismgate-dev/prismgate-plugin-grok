@@ -128,7 +128,12 @@ export default ({ webProvider }) =>
       const spec = MODELS.find((m) => m.id === model) || { upstream: model, mode: 'MODEL_MODE_AUTO' };
       const isVideo = kind === 'video' || spec.category === 'video';
       const isImage = !isVideo && (kind === 'generate' || kind === 'image' || spec.category === 'image');
-      const want = Math.max(1, Math.min(4, Math.trunc(Number(body?.n)) || 1));
+      const cfg = ctx.store?.read?.('plugin-config/grok') || {};
+      const aspectRatio = body?.aspect_ratio || cfg.defaultAspectRatio || '1:1';
+      const want = Math.max(1, Math.min(4, Math.trunc(Number(body?.n ?? cfg.defaultImageCount)) || 1));
+      const fallbackDuration = Number(cfg.defaultVideoDuration) || 6;
+      const duration = Math.max(1, Math.min(15, Number(body?.duration) || fallbackDuration));
+      const enableNsfw = body?.enable_nsfw ?? cfg.enableNsfw ?? false;
       let wsRateLimitCode = '';
 
       function rateLimitResponse() {
@@ -180,11 +185,11 @@ export default ({ webProvider }) =>
                     properties: {
                       section_count: 0,
                       is_kids_mode: false,
-                      enable_nsfw: false,
+                      enable_nsfw: ${enableNsfw === true},
                       skip_upsampler: false,
                       enable_side_by_side: true,
                       is_initial: false,
-                      aspect_ratio: ${JSON.stringify(body?.aspect_ratio || '1:1')},
+                      aspect_ratio: ${JSON.stringify(aspectRatio)},
                       enable_pro: ${isPro},
                       num_generations: want,
                     },
@@ -250,8 +255,8 @@ export default ({ webProvider }) =>
         mediaGenInput: {
           textToVideo: {
             prompt,
-            aspectRatio: body?.aspect_ratio || '16:9',
-            duration: Math.max(1, Math.min(15, Number(body?.duration || 6) || 6)),
+            aspectRatio,
+            duration,
             resolutionName: body?.resolution || '480p',
           },
         },

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import plugin from './index.mjs';
 
@@ -64,7 +65,7 @@ test('视频模型跳过生图，解析流式视频与最终附件', async () =>
         sendFinalMetadata: true,
         responseMetadata: { experiments: [], modelConfigOverride: { modelMap: {} } },
         mediaGenInput: { textToVideo: {
-          prompt: 'sunset', aspectRatio: '16:9', duration: 6, resolutionName: '480p',
+          prompt: 'sunset', aspectRatio: '1:1', duration: 6, resolutionName: '480p',
         } },
         kind: 'CONVERSATION_KIND_IMAGINE',
       });
@@ -184,4 +185,40 @@ test('普通对话限流允许切换账号，冷却一分钟', async () => {
       body: { code: 'RATE_LIMITED', retryable: true, error: 'Grok 触发频率限制，将自动切换账号或稍后重试' },
     });
   }
+});
+
+test('清单声明的默认配置与执行行为一致', () => {
+  const manifest = JSON.parse(readFileSync(new URL('./prism-plugin.json', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.fromEntries(manifest.configSchema.map(field => [field.key, field.default])), { defaultAspectRatio: '1:1', defaultImageCount: 1, defaultVideoDuration: '6', enableNsfw: false });
+});
+
+test('Imagine 使用独立配置，显式画幅、数量和 NSFW 开关优先', async () => {
+  const cfg = { defaultAspectRatio: '9:16', defaultImageCount: 3, defaultVideoDuration: '10', enableNsfw: true };
+  for (const [overrides, [ratio, n, nsfw]] of [
+    [{}, ['9:16', 3, true]],
+    [{ aspect_ratio: '4:3', n: 2, enable_nsfw: false }, ['4:3', 2, false]],
+  ]) {
+    let script;
+    const result = await spec.execute({
+      store: { read: key => { assert.equal(key, 'plugin-config/grok'); return cfg; } },
+      webEval: async (_pid, _url, source) => {
+        script = source;
+        return { images: ['https://assets.grok.com/config.png'] };
+      },
+    }, { ...request, body: { ...request.body, ...overrides } });
+    assert.equal(result.status, 200);
+    assert.ok(script.includes(`aspect_ratio: "${ratio}"`));
+    assert.ok(script.includes(`const want = ${n};`));
+    assert.ok(script.includes(`enable_nsfw: ${nsfw}`));
+  }
+  let payload;
+  await spec.execute({
+    store: { read: () => cfg },
+    webFetch: async (_pid, _url, options) => {
+      payload = JSON.parse(options.body).mediaGenInput.textToVideo;
+      return response({ streamingVideoGenerationResponse: { videoUrl: '/config.mp4' } });
+    },
+  }, { ...request, model: 'grok-imagine-video' });
+  assert.equal(payload.aspectRatio, '9:16');
+  assert.equal(payload.duration, 10);
 });
